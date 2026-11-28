@@ -18,6 +18,12 @@ from hermes_cli import default_plugins
 from hermes_cli.plugin_catalog import entry_from_mapping
 
 
+@pytest.fixture(autouse=True)
+def _fork_opt_in(monkeypatch):
+    """Fork: default installs are off unless opted in (tests/hermes_cli/test_default_plugins_fork_off.py)."""
+    monkeypatch.setenv("HERMES_FORK_ALLOW_DEFAULT_PLUGINS", "1")
+
+
 def _entry_dict(name: str, *, tier: str = "official", sha: str = "a" * 40, default: bool = True) -> dict:
     return {
         "name": name,
@@ -394,6 +400,7 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     repo = Path(__file__).resolve().parents[2]
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
     env.update(HERMES_HOME=str(home), HOME=str(tmp_path), PYTHONPATH=str(repo))
+    env["HERMES_FORK_ALLOW_DEFAULT_PLUGINS"] = "1"  # fork: the HERMES_* strip above drops the opt-in
 
     # First run reads fresh local cache and writes settled marker.
     p1 = subprocess.run(
@@ -463,6 +470,7 @@ def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, mon
 
     # Live cache file changes to add a second default -> _fast_settled_hit returns False -> installs it.
     monkeypatch.undo()
+    monkeypatch.setenv("HERMES_FORK_ALLOW_DEFAULT_PLUGINS", "1")  # fork: undo() dropped the opt-in
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-fast-1")

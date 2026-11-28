@@ -57,6 +57,8 @@ def test_defaults_are_off_without_the_opt_in(host):
     assert default_plugins.step_install_default_plugins().get("skipped")
     assert default_plugins.spawn_install(home) is False
     assert default_plugins.install_and_record(wait=1.0) == {"installed": [], "owed": []}
+    # The bounded preflight upstream added on 2026-11-28 (`python -m hermes_cli.default_plugins ensure`).
+    assert default_plugins.ensure_defaults(timeout=1.0)[0] == default_plugins.ENSURE_EXIT_SKIPPED
     assert calls == [], "nothing may be fetched, installed or spawned"
     assert not (home / "config.yaml").read_text(encoding="utf-8").count("_default_plugins_installed")
 

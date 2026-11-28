@@ -27,6 +27,12 @@ from tests.waiting import wait_until
 REPO = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture(autouse=True)
+def _fork_opt_in(monkeypatch):
+    """Fork: default installs are off unless opted in (tests/hermes_cli/test_default_plugins_fork_off.py)."""
+    monkeypatch.setenv("HERMES_FORK_ALLOW_DEFAULT_PLUGINS", "1")
+
+
 def _entry_dict(name: str) -> dict:
     return {
         "name": name, "repo": "https://github.com/NousResearch/hermes-official-plugins", "sha": "a" * 40,
