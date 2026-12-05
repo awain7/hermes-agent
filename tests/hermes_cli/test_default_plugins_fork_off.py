@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-import hermes_cli.left_core_migration as lcm
+import hermes_cli.left_core_migration.migrate as lcm  # default_plugins imports _install_into from here per call
 import hermes_cli.plugin_catalog
 import pm.plugins_state
 from hermes_cli import default_plugins
