@@ -24,6 +24,12 @@ from tests.hermes_cli.plugin_worker_support import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fork_opt_in(monkeypatch):
+    """Fork: default installs are off unless opted in (tests/hermes_cli/test_default_plugins_fork_off.py)."""
+    monkeypatch.setenv("HERMES_FORK_ALLOW_DEFAULT_PLUGINS", "1")
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
                           cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
