@@ -12,6 +12,7 @@ from sqlite_support import schema_not_built
 
 from .._backend import SQLiteStore, register_repository
 from ._errors import refusals
+from ._store.usage_ledger import TABLE as _LEDGER_TABLE, exists as _ledger_exists
 
 __all__ = ["SQLiteUsageAnalytics"]
 
@@ -89,9 +90,22 @@ class _InsightQueries:
         " JOIN sessions s ON s.id = u.session_id"
         " WHERE s.started_at >= ?",
     )
+    # Fork patch (awain7/hermes-agent): what sessions that STARTED before the window spent IN it, from the
+    # time-stamped ledger (_store/usage_ledger.py). ``?1`` is the window start in both places.
+    _GET_CARRIED_USAGE_ALL, _GET_CARRIED_USAGE_WITH_SOURCE = _scoped(
+        "SELECT l.session_id, l.model, l.billing_provider, l.billing_base_url, l.billing_mode,"
+        " SUM(l.api_call_count) AS api_call_count, SUM(l.input_tokens) AS input_tokens,"
+        " SUM(l.output_tokens) AS output_tokens, SUM(l.cache_read_tokens) AS cache_read_tokens,"
+        " SUM(l.cache_write_tokens) AS cache_write_tokens, SUM(l.reasoning_tokens) AS reasoning_tokens,"
+        " SUM(l.estimated_cost_usd) AS estimated_cost_usd, SUM(l.actual_cost_usd) AS actual_cost_usd,"
+        " MAX(l.cost_status) AS cost_status, MAX(l.cost_source) AS cost_source"
+        f" FROM {_LEDGER_TABLE} l JOIN sessions s ON s.id = l.session_id"
+        " WHERE l.recorded_at >= ?1 AND s.started_at < ?1",
+        " GROUP BY l.session_id, l.model, l.billing_provider, l.billing_base_url, l.billing_mode",
+    )
     _PINNED = ("_GET_TOOL_CALLS", "_GET_SKILL_CALLS")
     _SOURCE_SCOPED = ("_GET_SESSIONS", "_GET_TOOL_CALLS", "_GET_SKILL_CALLS", "_GET_TOOL_NAMES",
-                      "_GET_MESSAGE_STATS", "_GET_MODEL_USAGE")
+                      "_GET_MESSAGE_STATS", "_GET_MODEL_USAGE", "_GET_CARRIED_USAGE")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         try:
@@ -108,6 +122,10 @@ class _InsightQueries:
             self._local_surfaces = any(row[1] == "created_source" for row in conn.execute("PRAGMA table_info(sessions)"))
         except sqlite3.Error:
             self._local_surfaces = False
+        try:
+            self._has_ledger = _ledger_exists(conn)
+        except sqlite3.Error:
+            self._has_ledger = False
         if not self._local_surfaces:
             for base in self._SOURCE_SCOPED:
                 sql = getattr(self, base + "_WITH_SOURCE")
@@ -131,10 +149,11 @@ class SQLiteUsageAnalytics:
         self._queries: Optional[_InsightQueries] = None
 
     def _insights(self, conn: sqlite3.Connection) -> _InsightQueries:
-        """The insights statements; a store found without the pinned index or ``created_source`` is probed again on
-        the next read, since another connection may add either."""
+        """The insights statements; a store found without the pinned index, ``created_source`` or the fork's usage
+        ledger is probed again on the next read, since another connection may add any of them."""
         queries = self._queries
-        if queries is None or not (queries._has_assistant_calls_index and queries._local_surfaces):
+        if queries is None or not (queries._has_assistant_calls_index and queries._local_surfaces
+                                   and queries._has_ledger):
             queries = self._queries = _InsightQueries(conn)
         return queries
 
@@ -324,6 +343,18 @@ class SQLiteUsageAnalytics:
                 if not schema_not_built(exc):
                     raise
                 return []  # a store from before the per-call usage rows
+
+    def insight_carried_usage(self, *, spent_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        """Fork patch (awain7/hermes-agent): usage booked at or after *spent_since* by sessions that started before it,
+        in ``insight_model_usage``'s row shape (a gateway chat stays one session for months). With
+        ``insight_model_usage(started_since=...)`` of the same bound it is the window's whole spend. [] until a usage
+        write has created the ledger."""
+        holder = self._store.holder()
+        with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
+            queries = self._insights(conn)
+            if not queries._has_ledger:
+                return []
+            return [dict(row) for row in queries._query(conn, "_GET_CARRIED_USAGE", spent_since, source)]
 
 
 register_repository("usage_analytics", SQLiteUsageAnalytics)
