@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
+from agent.turn_early_exit_usage import BilledRoute, record_early_exit_usage
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
 from agent.turn_usage import record_response_usage
 
@@ -162,6 +163,8 @@ def check_api_response(
 
     # HTTP-200 refusals are deterministic: one fallback try, else return the refusal.
     if finish_reason == "content_filter":
+        # Fork: billed like any reply. Booked first, on the route that refused: the handler may switch to the fallback.
+        record_early_exit_usage(agent, response, BilledRoute.of(agent), api_duration=api_duration, outcome="refused")
         _rv = handle_content_policy_refusal(
             agent, response, _retry, thinking_spinner=thinking_spinner, messages=messages,
             api_messages=api_messages, api_kwargs=api_kwargs,
@@ -179,6 +182,7 @@ def check_api_response(
         return _verdict("break")
 
     if finish_reason == "length":
+        _billed_route = BilledRoute.of(agent)  # fork: a content-filter stall below may switch to the fallback
         _tv = recover_from_truncation(
             agent, response, finish_reason, _retry, messages=messages,
             conversation_history=conversation_history, api_kwargs=api_kwargs,
@@ -196,6 +200,8 @@ def check_api_response(
         retry_count = _tv.retry_count
         compression_attempts = _tv.compression_attempts
         if _tv.action in ("return", "break", "continue"):
+            # Fork: these exits skip record_response_usage below; the truncated reply was billed in full.
+            record_early_exit_usage(agent, response, _billed_route, api_duration=api_duration, outcome="truncated")
             return _verdict(_tv.action, _tv.result)
 
     # Fold provider usage into compressor / anchors / session counters / state.db
