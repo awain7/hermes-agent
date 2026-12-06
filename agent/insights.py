@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_cost_label, format_duration_compact, has_known_pricing
 from hermes_cli.timefmt import coerce_epoch
@@ -107,22 +107,27 @@ class InsightsEngine:
         if callable(flush):
             flush()
         sessions = self._get_sessions(cutoff, source)
+        carried = self._get_carried_usage(cutoff, source)
         tool_usage = self._get_tool_usage(cutoff, source)
         skill_usage = self._get_skill_usage(cutoff, source)
         message_stats = self._get_message_stats(cutoff, source)
-        if not sessions:
+        if not sessions and not carried:
             return {"days": days, "source_filter": source, "empty": True, "overview": {}, "models": [], "platforms": [], "tools": [],
                     "skills": self._compute_skill_breakdown([]), "activity": {}, "top_sessions": []}
-        models = self._compute_model_breakdown(sessions, cutoff, source)
+        models = self._compute_model_breakdown(sessions, cutoff, source, carried=carried)
+        overview = self._compute_overview(sessions, message_stats, models)
+        overview["carried_sessions"] = len({r["session_id"] for r in carried})
+        overview["carried_cost"] = sum(float(r["estimated_cost_usd"] or 0.0) for r in carried)
         return {
             "days": days, "source_filter": source, "empty": False, "generated_at": time.time(),
-            "overview": self._compute_overview(sessions, message_stats, models),
+            "overview": overview,
             "models": models,
             "platforms": self._compute_platform_breakdown(sessions),
             "tools": self._compute_tool_breakdown(tool_usage),
             "skills": self._compute_skill_breakdown(skill_usage),
-            "activity": self._compute_activity_patterns(sessions),
-            "top_sessions": self._compute_top_sessions(sessions),
+            # Only an older chat spent in the window: nothing started in it to chart or rank.
+            "activity": self._compute_activity_patterns(sessions) if sessions else {},
+            "top_sessions": self._compute_top_sessions(sessions) if sessions else [],
         }
 
     def get_usage_breakdown(self, days: int = 30, source: str | None = None) -> dict[str, Any]:
@@ -198,6 +203,14 @@ class InsightsEngine:
         with self._analytics() as analytics:
             return analytics.insight_model_usage(started_since=cutoff, source=source)
 
+    def _get_carried_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
+        """Fork patch (awain7/hermes-agent): what sessions started before the window spent in it, in the per-model row
+        shape. A gateway chat stays one session for months, so without these rows its recent spend never reached a
+        report. [] from a backend without the fork's usage ledger."""
+        with self._analytics() as analytics:
+            read = getattr(analytics, "insight_carried_usage", None)
+            return read(spent_since=cutoff, source=source) if callable(read) else []
+
     # -------------------------------------------------------------- Compute
 
     def _compute_overview(self, sessions: list[dict], message_stats: dict, models: Optional[list[dict]] = None) -> dict:
@@ -247,7 +260,8 @@ class InsightsEngine:
             "included_cost_sessions": status_counts["included"],
         }
 
-    def _compute_model_breakdown(self, sessions: list[dict], cutoff: float, source: str | None = None) -> list[dict]:
+    def _compute_model_breakdown(self, sessions: list[dict], cutoff: float, source: str | None = None, *,
+                                 carried: Sequence[dict] = ()) -> list[dict]:
         """Tokens/cost per model from session_model_usage, so a session that
         switched models via ``/model`` splits across every model it used.
         Sessions without per-model rows (pre-table data) fall back to their
@@ -298,6 +312,13 @@ class InsightsEngine:
             if any(residual.values()) or residual_cost or residual_actual:
                 _accumulate(s.get("model"), s.get("billing_provider"), s.get("billing_base_url"), s["id"], residual,
                             stored_cost=residual_cost, actual_cost=residual_actual, cost_status=s.get("cost_status"))
+        # Fork: in-window spend of sessions started before the window. No residual for them: the rest of their
+        # aggregate was spent before the window.
+        for r in carried:
+            _accumulate(r["model"], r["billing_provider"], r.get("billing_base_url"), r["session_id"],
+                        {key: r[key] or 0 for key in count_keys},
+                        stored_cost=r["estimated_cost_usd"] if r.get("cost_status") or r.get("cost_source") else None,
+                        actual_cost=r["actual_cost_usd"], cost_status=r.get("cost_status"))
         for s in sessions:
             if s.get("tool_call_count"):
                 model_data[_short_model(s.get("model"))]["tool_calls"] += s["tool_call_count"]
@@ -436,6 +457,9 @@ class InsightsEngine:
         # Cost buckets: show included/unknown sessions instead of collapsing to $0.
         cost_lines = self._cost_lines(o, ("  Estimated:          {}", "  Included:           {} session(s) (subscription — no provider invoice)",
                                           "  Unknown:            {} session(s) (no pricing data)"))
+        if o.get("carried_cost"):
+            cost_lines.append(f"  Older chats:        {_fmt_est_cost(o['carried_cost'])} of it from "
+                              f"{o['carried_sessions']} session(s) started before this window")
         if cost_lines:
             lines += self._section("💰 Cost") + cost_lines + [""]
         if report["models"]:
@@ -494,6 +518,9 @@ class InsightsEngine:
             lines.append(f"**Active time:** ~{format_duration_compact(o['total_hours'] * 3600)} | **Avg session:** ~{format_duration_compact(o['avg_session_duration'])}")
         lines.append("")
         cost_parts = self._cost_lines(o, ("{} estimated", "{} included (subscription)", "{} unknown"))
+        if o.get("carried_cost"):
+            cost_parts.append(f"{_fmt_est_cost(o['carried_cost'])} of it from {o['carried_sessions']} session(s) "
+                              "started before this window")
         if cost_parts:
             lines += [f"**Cost:** {' | '.join(cost_parts)}", ""]
         if report["models"]:

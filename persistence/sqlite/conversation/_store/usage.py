@@ -6,6 +6,7 @@ import time
 from typing import Any, Optional
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.sessions import _insert_session_row, _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
+from persistence.sqlite.conversation._store.usage_ledger import append_usage
 
 
 _TOKEN_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
@@ -227,12 +228,14 @@ def _record_model_usage(
     sess = dict(row) if (row is not None and not task) else {}
     counts = [v or 0 for v in (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens)]
     now = time.time()
-    conn.execute(_MODEL_USAGE_UPSERT_SQL, (
+    values = (
         session_id, model or sess.get("model") or "unknown",
         billing_provider or sess.get("billing_provider") or "",
         billing_base_url or sess.get("billing_base_url") or "",
         billing_mode or sess.get("billing_mode") or "", task or "", api_call_count or 0, *counts,
-        float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now))
+        float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source)
+    conn.execute(_MODEL_USAGE_UPSERT_SQL, (*values, now, now))
+    append_usage(conn, (now, *values))  # fork: the same delta with its time, for window reports (usage_ledger.py)
 
 
 def record_auxiliary_usage(

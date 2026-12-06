@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from session_rules.turns import is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
 
@@ -547,9 +548,10 @@ def _merge_consecutive_roles(result: list[dict[str, Any]]) -> list[dict[str, Any
             fixed.append(m)
             continue
         if m["role"] != "user":
-            # Keep the orphan-strip flag visible to _manage_thinking_signatures.
-            if m.get("_thinking_signature_invalidated"):
-                fixed[-1]["_thinking_signature_invalidated"] = True
+            # Keep the orphan-strip and summary-carrier flags visible to _manage_thinking_signatures.
+            for flag in ("_thinking_signature_invalidated", "_compaction_summary_carrier"):
+                if m.get(flag):
+                    fixed[-1][flag] = True
             # The second message's thinking blocks were signed against a different turn boundary
             # and become invalid once merged.
             if isinstance(m["content"], list):
@@ -618,6 +620,13 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
             m["content"] = new_content or [_text_block("(empty)")]
         elif route == "third_party" or (idx < loop_start and not preserve_prior):
             m["content"] = _strip_thinking(m["content"]) or [_text_block("(thinking elided)")]
+        elif m.get("_compaction_summary_carrier") and idx < loop_start:
+            # Fork patch (awain7/hermes-agent): keep-tail compaction merges the summary into a retained reply and
+            # keeps that reply's signed thinking. Genuine reasoning on text the model never wrote is refused as
+            # reasoning_extraction on every later request (Opus 5.5, 2026-12-05; a live A/B dropping only this
+            # block lifted it). Dropped, never demoted to text. The in-flight tool loop keeps its thinking: the
+            # API requires it there.
+            m["content"] = _strip_thinking(m["content"]) or [_text_block("(empty)")]
         else:
             new_content = _keep_valid_thinking(m["content"], bool(m.get("_thinking_signature_invalidated")))
             m["content"] = new_content or [_text_block("(empty)")]
@@ -626,6 +635,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
             if _block_type(b) in _THINKING_TYPES:
                 b.pop("cache_control", None)
         m.pop("_thinking_signature_invalidated", None)  # internal flag, never on the wire
+        m.pop("_compaction_summary_carrier", None)  # internal flag, never on the wire
 
 
 def _image_source_data(block: Any) -> Optional[str]:
@@ -773,7 +783,10 @@ def convert_messages_to_anthropic(
         if role == "system":
             system = _convert_system_content(m.get("content", ""))
         elif role == "assistant":
-            result.append(_convert_assistant_message(m))
+            converted = _convert_assistant_message(m)
+            if is_compaction_summary_message(m):
+                converted["_compaction_summary_carrier"] = True  # fork: see _manage_thinking_signatures
+            result.append(converted)
         elif role == "tool":
             _convert_tool_message_to_result(result, m)
         else:

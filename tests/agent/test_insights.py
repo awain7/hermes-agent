@@ -30,7 +30,7 @@ def _sql(store, sql, params=()):
     raw_holder(store)._execute_write(lambda conn: conn.execute(sql, params))
 
 @pytest.fixture()
-def populated_db(db):
+def populated_db(db, monkeypatch):
     """Create a DB with realistic session data for insights testing."""
     now = time.time()
     day = 86400
@@ -132,7 +132,13 @@ def populated_db(db):
     _sql(db, "UPDATE sessions SET started_at = ? WHERE id = 's_old'", (now - 45 * day,))
     db.sessions.end("s_old", "user_exit")
     _sql(db, "UPDATE sessions SET ended_at = ? WHERE id = 's_old'", (now - 45 * day + 600,))
-    seed_usage(db, "s_old", input_tokens=5000, output_tokens=2000)
+    # Fork patch (awain7/hermes-agent): insights count spend by when it was booked, so the old session's usage
+    # is booked when the session ran, not now.
+    from types import SimpleNamespace
+    from persistence.sqlite.conversation._store import usage as usage_store
+    with monkeypatch.context() as patch:
+        patch.setattr(usage_store, "time", SimpleNamespace(time=lambda: now - 45 * day + 300))
+        seed_usage(db, "s_old", input_tokens=5000, output_tokens=2000)
     seed_messages(db, "s_old", dict(role="user", content="old message"))
     seed_messages(db, "s_old", dict(role="assistant", content="old reply"))
 
