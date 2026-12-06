@@ -103,9 +103,13 @@ def _interleaved_turn(i):
     ]
 
 
-def test_merged_summary_keeps_interleaved_signed_thinking_order():
-    """The rewrite takes the summary into the replayed text without regrouping signed thinking
-    (rebuilding from ``reasoning_details`` + ``tool_calls`` would put both thinking blocks first)."""
+def test_merged_summary_keeps_interleaved_block_order_without_thinking():
+    """The rewrite takes the summary into the replayed text without regrouping the carrier's blocks
+    (rebuilding from ``reasoning_details`` + ``tool_calls`` would reorder them).
+
+    Fork patch (awain7/hermes-agent): the carrier's signed thinking is not replayed (outside the in-flight tool
+    loop). Genuine reasoning on text the model never wrote is refused as ``reasoning_extraction``; see
+    ``tests/agent/test_compaction_carrier_thinking.py``."""
     history = [{"role": "system", "content": "system prompt"}]
     for i in range(1, 4):
         history += [{"role": "user", "content": f"task {i}"}, *_interleaved_turn(i),
@@ -116,10 +120,9 @@ def test_merged_summary_keeps_interleaved_signed_thinking_order():
     carrier = next(m for m in wire if _MARKER in json.dumps(m))
     assert carrier["role"] == "assistant"
     shape = [(b["type"], b.get("signature") or b.get("id")) for b in carrier["content"]]
-    i = int(shape[0][1][-2:])
-    assert shape == [("thinking", f"sigA{i:02d}"), ("text", None), ("tool_use", f"call_{i:02d}a"),
-                     ("thinking", f"sigB{i:02d}"), ("tool_use", f"call_{i:02d}b")]
-    assert _MARKER in carrier["content"][1]["text"]
+    i = int(next(ident for kind, ident in shape if kind == "tool_use")[5:7])
+    assert shape == [("text", None), ("tool_use", f"call_{i:02d}a"), ("tool_use", f"call_{i:02d}b")]
+    assert _MARKER in carrier["content"][0]["text"]
 
 
 def _rich_sidecar(wire, i):
