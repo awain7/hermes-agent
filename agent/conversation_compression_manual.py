@@ -8,8 +8,9 @@ here so ``--preview`` / ``--aggressive`` and the lock-skip wording cannot drift 
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
 #: Every surface renders the same refusal; hard truncation has no persistence path outside the guarded
 #: ``_compress_context`` rotation, so ``--aggressive`` is refused rather than mis-parsed as a focus topic.
@@ -77,6 +78,25 @@ def estimate_request_tokens(agent: Any, messages: Sequence[dict[str, Any]]) -> i
         tools=getattr(agent, "tools", None) or None)
 
 
+@contextmanager
+def _billed_to_session(agent: Any) -> Iterator[None]:
+    """Fork patch (awain7/hermes-agent): publish *agent*'s session as the accounting context for the compaction.
+
+    The summary is an auxiliary call, and auxiliary calls book their usage only under the ambient context a turn
+    publishes (``turn_facade``). Manual ``/compress`` and the gateway's cache-expiry and idle compactions run here
+    outside any turn, so their summary calls went unbooked. The previous context is restored afterwards: the
+    gateway runs this on reused executor threads."""
+    from agent.agent_init_session import agent_interface
+    from agent.aux_accounting import reset_accounting_context, set_accounting_context
+
+    token = set_accounting_context(getattr(agent, "_session_db", None), getattr(agent, "session_id", None),
+                                   persistence=agent_interface(agent))
+    try:
+        yield
+    finally:
+        reset_accounting_context(token)
+
+
 def compress_now(
     agent: Any, history: Sequence[dict[str, Any]], request: CompressRequest, *,
     system_message: Any = None, task_id: str = "default", skip_without_window: bool = False,
@@ -139,12 +159,13 @@ def compress_now(
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
     try:
-        compressed, _ = agent._compress_context(
-            head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
-            defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
-            **({"task_id": task_id} if task_id != "default" else {}),
-            **({"snapshot_is_current": snapshot_is_current} if snapshot_is_current is not None else {}),
-            **({"verbatim_tail": tail_rows} if tail_rows else {}))
+        with _billed_to_session(agent):
+            compressed, _ = agent._compress_context(
+                head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
+                defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
+                **({"task_id": task_id} if task_id != "default" else {}),
+                **({"snapshot_is_current": snapshot_is_current} if snapshot_is_current is not None else {}),
+                **({"verbatim_tail": tail_rows} if tail_rows else {}))
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
         raise
