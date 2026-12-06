@@ -98,6 +98,12 @@ jobs:
       # lane's coverage.
       FORK_TEST_FILES: >-
         tests/agent/test_system_prompt_restore.py
+        tests/agent/test_early_exit_usage.py
+        tests/agent/test_manual_compression_usage.py
+        tests/agent/test_insights_spend_window.py
+        tests/agent/test_compaction_carrier_thinking.py
+        tests/agent/test_compaction_summary_replay_sidecars.py
+        tests/agent/test_insights.py
         tests/gateway/test_api_server_profile_prefix_misdelivery.py
         tests/gateway/test_background_command.py
         tests/gateway/test_gateway_platform_event_hook.py
