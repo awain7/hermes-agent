@@ -1,8 +1,15 @@
+import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import { useI18n } from '@/i18n'
+import { $approvalModes } from '@/store/approval-mode'
+import { $hudMode } from '@/store/hud'
+import { $interfaceMode } from '@/store/interface-mode'
+import { $activeGatewayProfile } from '@/store/profile'
 
-import { PortalComposerSubrow } from './portal-subrow'
+import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import { ComposerApprovalPill } from '../workspace-controls'
+
 import { PortalVoiceGlow } from './portal-voice-strip'
 
 /**
@@ -14,43 +21,49 @@ export function portalShellClass(portal: boolean) {
 }
 
 interface PortalComposerBelowCardProps {
-  busy: boolean
   conversation: {
     levelStore: ReadableAtom<number>
     muted: boolean
     status: ConversationStatus
   }
   conversationActive: boolean
-  cwd?: null | string
   disabled: boolean
   guidedChat: boolean
-  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   portal: boolean
   profile?: null | string
-  sessionId?: null | string
 }
 
 /**
- * The two things that sit OUTSIDE the card, in the shell: the voice-level glow flush along the
- * card's bottom edge, then the Engineer/Simple sub-row. Keeping them out here is what lets the card
- * stay a single 52–54px bar with `overflow: hidden` and crisp 12px corners.
+ * The one thing that sits OUTSIDE the card, in the shell: the voice-level glow flush along the
+ * card's bottom edge. Keeping it out here is what lets the card stay a single 52–54px bar with
+ * `overflow: hidden` and crisp 12px corners.
+ *
+ * Simple mode has no status bar, so approvals running off would otherwise be invisible: an amber
+ * `Approvals off` chip sits here, outside the card, and opens the same approval switcher the
+ * Engineer status bar offers. Engineer renders nothing extra — its status bar already carries it.
  */
 export function PortalComposerBelowCard({
-  busy,
   conversation,
   conversationActive,
-  cwd,
   disabled,
   guidedChat,
-  onChangeCwd,
   portal,
-  profile,
-  sessionId
+  profile
 }: PortalComposerBelowCardProps) {
+  const { t } = useI18n()
+  const advanced = useStore($interfaceMode) === 'advanced'
+  const hudMode = useStore($hudMode)
+  const modes = useStore($approvalModes)
+  const activeProfile = useStore($activeGatewayProfile)
+
   if (!portal || guidedChat) {
     return null
   }
 
+  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
+  const approvalsOff = !advanced && !hudMode && (modes[targetProfile] ?? 'smart') === 'off'
+  const approvalCopy = t.shell.approvalMode
+  const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${approvalCopy.off.toLowerCase()}`
   return (
     <>
       {conversationActive && (
@@ -61,14 +74,11 @@ export function PortalComposerBelowCard({
           status={conversation.status}
         />
       )}
-      <PortalComposerSubrow
-        busy={busy}
-        cwd={cwd}
-        disabled={disabled}
-        onChangeCwd={onChangeCwd}
-        profile={profile}
-        sessionId={sessionId}
-      />
+      {approvalsOff && (
+        <div className="portal-composer-approvals" data-slot="portal-composer-simple-row">
+          <ComposerApprovalPill disabled={disabled} profile={profile} triggerLabel={approvalsOffLabel} warning />
+        </div>
+      )}
     </>
   )
 }
