@@ -307,7 +307,7 @@ def test_schedule_until_sets_deadline(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="wait", assignee="ops")
     stamp = "2999-01-01T00:00:00+00:00"
-    assert _kanban(["schedule", tid, "vendor", "--until", stamp]) == 0
+    assert _kanban(["schedule", tid, "--reason", "vendor", "--until", stamp]) == 0  # fork: named --reason
     with kbc.connect() as conn:
         task = kb.get_task(conn, tid)
     expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
