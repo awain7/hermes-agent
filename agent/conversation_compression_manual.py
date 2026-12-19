@@ -84,13 +84,19 @@ def _billed_to_session(agent: Any) -> Iterator[None]:
 
     The summary is an auxiliary call, and auxiliary calls book their usage only under the ambient context a turn
     publishes (``turn_facade``). Manual ``/compress`` and the gateway's cache-expiry and idle compactions run here
-    outside any turn, so their summary calls went unbooked. The previous context is restored afterwards: the
-    gateway runs this on reused executor threads."""
-    from agent.agent_init_session import agent_interface
+    outside any turn, so their summary calls went unbooked. The gateway builds the agent for those with its storage
+    handle alone (``persistence=``, no ``session_db=``), so a writable handle stands in for the missing store; a
+    reader is never written through. The previous context is restored afterwards: the gateway runs this on reused
+    executor threads."""
+    from agent.agent_init_session import writer_interface
     from agent.aux_accounting import reset_accounting_context, set_accounting_context
 
-    token = set_accounting_context(getattr(agent, "_session_db", None), getattr(agent, "session_id", None),
-                                   persistence=agent_interface(agent))
+    persistence = getattr(agent, "persistence", None)
+    store = getattr(agent, "_session_db", None)
+    if store is None and persistence is not None and getattr(persistence, "read_only", True) is False:
+        store = persistence
+    token = set_accounting_context(store, getattr(agent, "session_id", None),
+                                   persistence=writer_interface(persistence, store))
     try:
         yield
     finally:
