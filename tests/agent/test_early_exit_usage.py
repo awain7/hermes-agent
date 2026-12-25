@@ -45,6 +45,11 @@ def _agent(store, *, fallback: bool):
     agent._get_transport.return_value = get_transport("anthropic_messages")
     agent._is_anthropic_oauth, agent._prompt_cache_warmer, agent._turn_route_task = False, None, ""
     agent._extract_reasoning.return_value = ""
+    # No MoA client and no earlier cache state, as on a plain route: a mock in either reaches the cache event,
+    # which then cannot be serialized, and the booking is dropped with only a debug line.
+    agent.client = agent._prompt_cache_attempt = agent._prompt_cache_clock = None
+    agent._prompt_cache_clock_restored, agent._prompt_cache_compression_mark = True, 0
+    agent.context_compressor.compression_count = 0
     for name in _COUNTERS:
         setattr(agent, name, 0)
     agent.session_estimated_cost_usd = 0.0
