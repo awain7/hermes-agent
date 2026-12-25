@@ -1,10 +1,11 @@
-"""A reply the loop handles before ``record_response_usage`` is still billed, so it is still booked.
+"""A refused or truncated reply is still billed, so it is still booked, once, on the route that produced it.
 
-Fork patch (awain7/hermes-agent). ``check_api_response`` hands a safety refusal (``content_filter``) and a
-truncated reply (``length``) to their own handlers, which never reached the accounting. In the case that found
-this, each Claude refusal (``reasoning_extraction``) still wrote its whole ~70k-token prompt to the cache, and
-the provider billed what no Hermes report showed. The refusal handler also switches to the fallback route, so
-the reply has to be booked under the route that produced it, before the switch.
+Fork regression test (awain7/hermes-agent). The fork first fixed this with its own early-exit booking; upstream
+now books these replies itself in ``check_api_response`` (``record_response_usage(accepted=False)``), so since
+2026-12-25 the test guards upstream's code. In the case that found this, each Claude refusal
+(``reasoning_extraction``) still wrote its whole ~70k-token prompt to the cache, and the provider billed what no
+Hermes report showed. The refusal handler also switches to the fallback route, so the reply has to be booked
+before the switch.
 """
 
 import time
@@ -44,6 +45,11 @@ def _agent(store, *, fallback: bool):
     agent._get_transport.return_value = get_transport("anthropic_messages")
     agent._is_anthropic_oauth, agent._prompt_cache_warmer, agent._turn_route_task = False, None, ""
     agent._extract_reasoning.return_value = ""
+    # No MoA client and no earlier cache state, as on a plain route: a mock in either reaches the cache event,
+    # which then cannot be serialized, and the booking is dropped with only a debug line.
+    agent.client = agent._prompt_cache_attempt = agent._prompt_cache_clock = None
+    agent._prompt_cache_clock_restored, agent._prompt_cache_compression_mark = True, 0
+    agent.context_compressor.compression_count = 0
     for name in _COUNTERS:
         setattr(agent, name, 0)
     agent.session_estimated_cost_usd = 0.0
