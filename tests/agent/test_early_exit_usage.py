@@ -1,10 +1,11 @@
-"""A reply the loop handles before ``record_response_usage`` is still billed, so it is still booked.
+"""A refused or truncated reply is still billed, so it is still booked, once, on the route that produced it.
 
-Fork patch (awain7/hermes-agent). ``check_api_response`` hands a safety refusal (``content_filter``) and a
-truncated reply (``length``) to their own handlers, which never reached the accounting. In the case that found
-this, each Claude refusal (``reasoning_extraction``) still wrote its whole ~70k-token prompt to the cache, and
-the provider billed what no Hermes report showed. The refusal handler also switches to the fallback route, so
-the reply has to be booked under the route that produced it, before the switch.
+Fork regression test (awain7/hermes-agent). The fork first fixed this with its own early-exit booking; upstream
+now books these replies itself in ``check_api_response`` (``record_response_usage(accepted=False)``), so since
+2026-12-25 the test guards upstream's code. In the case that found this, each Claude refusal
+(``reasoning_extraction``) still wrote its whole ~70k-token prompt to the cache, and the provider billed what no
+Hermes report showed. The refusal handler also switches to the fallback route, so the reply has to be booked
+before the switch.
 """
 
 import time
